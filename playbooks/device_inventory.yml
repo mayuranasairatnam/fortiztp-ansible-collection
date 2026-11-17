@@ -1,0 +1,26 @@
+---
+- name: Read FortiZTP device inventory
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # Use the API user ID and a Vault-encrypted password.
+    forticloud_username: REPLACE_WITH_API_USER_ID
+    forticloud_password: REPLACE_WITH_API_PASSWORD
+    # Organization IAM users must set the target account ID.
+    # Local users may omit it.
+    # fortiztp_account_id: 12345
+  module_defaults:
+    group/netauto.fortiztp.fortiztp:
+      forticloud_username: '{{ forticloud_username }}'
+      forticloud_password: '{{ forticloud_password }}'
+  tasks:
+    - name: List devices
+      netauto.fortiztp.devices:
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        action: list
+      register: fortiztp_inventory
+
+    - name: Show device inventory
+      ansible.builtin.debug:
+        var: fortiztp_inventory.result

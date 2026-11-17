@@ -1,0 +1,138 @@
+---
+- name: Provision FortiZTP devices
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # Replace the API user ID and use a Vault-encrypted password.
+    forticloud_username: REPLACE_WITH_API_USER_ID
+    forticloud_password: REPLACE_WITH_API_PASSWORD
+    # Organization IAM users must set the target account ID.
+    # fortiztp_account_id: 12345
+    # Supply one or more serial numbers with the same type and target.
+    fortiztp_device_serials:
+      - REPLACE_WITH_DEVICE_SERIAL
+    fortiztp_device_type: FortiGate
+    # Poll each device up to 12 times, with five seconds between attempts.
+    fortiztp_poll_retries: 12
+    fortiztp_poll_delay: 5
+    # Match the complete FortiManager sn field, including HA pairs.
+    fortiztp_fortimanager_serial: REPLACE_WITH_FORTIMANAGER_SERIAL
+    # Set the region required for the chosen provisioning target.
+    fortiztp_region: REPLACE_WITH_REGION
+  module_defaults:
+    group/netauto.fortiztp.fortiztp:
+      forticloud_username: '{{ forticloud_username }}'
+      forticloud_password: '{{ forticloud_password }}'
+  tasks:
+    - name: Validate device serial numbers
+      ansible.builtin.assert:
+        that:
+          - fortiztp_device_serials | length > 0
+          - fortiztp_device_serials | select('equalto', '') | list | length == 0
+          - >-
+            fortiztp_device_serials | select('match', '^REPLACE_WITH_')
+            | list | length == 0
+        fail_msg: Set one or more device serial numbers.
+
+    - name: List existing FortiManagers
+      netauto.fortiztp.settings:
+        resource: fortimanagers
+        action: list
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+      register: fortiztp_fortimanagers
+
+    - name: Show existing FortiManagers
+      ansible.builtin.debug:
+        var: fortiztp_fortimanagers.result.data
+
+    - name: Read current device state
+      netauto.fortiztp.devices:
+        action: get
+        serial_number: '{{ item }}'
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+      loop: "{{ fortiztp_device_serials }}"
+      register: fortiztp_before
+
+    - name: Show current device state
+      ansible.builtin.debug:
+        var: fortiztp_before.results
+
+    - name: Select the requested FortiManager
+      ansible.builtin.set_fact:
+        fortiztp_fortimanager_matches: >-
+          {{ fortiztp_fortimanagers.result.data
+             | selectattr('sn', 'defined')
+             | selectattr('sn', 'equalto', fortiztp_fortimanager_serial)
+             | list }}
+
+    - name: Validate FortiManager selection and region
+      ansible.builtin.assert:
+        that:
+          - fortiztp_fortimanager_serial != 'REPLACE_WITH_FORTIMANAGER_SERIAL'
+          - fortiztp_fortimanager_matches | length == 1
+          - fortiztp_fortimanager_matches[0].oid is defined
+          - fortiztp_region | length > 0
+          - fortiztp_region != 'REPLACE_WITH_REGION'
+        fail_msg: >-
+          Select one existing FortiManager by its full sn field
+          and set the region.
+
+    - name: Extract and show the selected FortiManager ID
+      ansible.builtin.debug:
+        msg: 'FortiManager OID: {{ fortiztp_fortimanager_matches[0].oid }}'
+
+    - name: Build provisioning batch
+      ansible.builtin.set_fact:
+        fortiztp_device_batch: >-
+          {{ fortiztp_device_batch | default([]) + [{
+            'deviceSN': item,
+            'deviceType': fortiztp_device_type,
+            'provisionStatus': 'provisioned',
+            'provisionTarget': 'FortiManager',
+            'fortiManagerOid': fortiztp_fortimanager_matches[0].oid | int,
+            'region': fortiztp_region
+          }] }}
+      loop: '{{ fortiztp_device_serials }}'
+
+    - name: Submit device provisioning
+      netauto.fortiztp.devices:
+        action: update_batch
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        devices: '{{ fortiztp_device_batch }}'
+      register: fortiztp_write
+
+    - name: Wait for the requested device state
+      netauto.fortiztp.devices:
+        action: get
+        serial_number: '{{ item }}'
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        filters:
+          useCache: 'false'
+      loop: '{{ fortiztp_device_serials }}'
+      register: fortiztp_after
+      until: >-
+          (fortiztp_after.result | default({}, true)).provisionStatus
+          | default('') in ['provisioned', 'incomplete'] and
+          (fortiztp_after.result | default({}, true)).provisionTarget
+          | default('') == 'FortiManager' and
+          (fortiztp_after.result | default({}, true)).fortiManagerOid
+          | default('', true) | string ==
+          fortiztp_fortimanager_matches[0].oid | string
+      retries: '{{ fortiztp_poll_retries }}'
+      delay: '{{ fortiztp_poll_delay }}'
+      when: not ansible_check_mode
+
+    - name: Show device status reported by FortiZTP
+      ansible.builtin.debug:
+        msg:
+          serial_number: '{{ item.result.deviceSN | default(item.item) }}'
+          provision_status: '{{ item.result.provisionStatus | default(none) }}'
+          message: '{{ item.result.message | default(none, true) }}'
+          substatus: '{{ item.result.provsionSubStatus | default(none, true) }}'
+          fortimanager_oid: '{{ item.result.fortiManagerOid | default(none) }}'
+          target: '{{ item.result.provisionTarget | default(none) }}'
+      loop: '{{ fortiztp_after.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      when: not ansible_check_mode

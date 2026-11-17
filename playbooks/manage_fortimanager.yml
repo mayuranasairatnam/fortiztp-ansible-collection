@@ -1,0 +1,63 @@
+---
+- name: Manage FortiZTP FortiManagers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # Replace the API user ID and use a Vault-encrypted password.
+    forticloud_username: REPLACE_WITH_API_USER_ID
+    forticloud_password: REPLACE_WITH_API_PASSWORD
+    # Organization IAM users must set the target account ID.
+    # fortiztp_account_id: 12345
+    # Define the serial number and IP or hostname for creation.
+    # fortiztp_metadata:
+    #   sn: REPLACE_WITH_FORTIMANAGER_SERIAL
+    #   ip: REPLACE_WITH_FORTIMANAGER_IP
+    #   scriptOid: 123
+    # Set the OID of the FortiManager to delete.
+    # fortiztp_oid: 123
+  module_defaults:
+    group/netauto.fortiztp.fortiztp:
+      forticloud_username: '{{ forticloud_username }}'
+      forticloud_password: '{{ forticloud_password }}'
+  tasks:
+    - name: List existing FortiManagers
+      netauto.fortiztp.settings:
+        resource: fortimanagers
+        action: list
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+      register: fortiztp_fortimanagers
+
+    - name: Show FortiManager serial numbers and OIDs
+      ansible.builtin.debug:
+        msg:
+          oid: '{{ item.oid | default(none) }}'
+          serial_number: '{{ item.sn | default(none) }}'
+          address: '{{ item.ip | default(none) }}'
+      loop: '{{ fortiztp_fortimanagers.result.data | default([]) }}'
+      loop_control:
+        label: '{{ item.sn | default("unknown") }}'
+
+    - name: Create a FortiManager
+      netauto.fortiztp.settings:
+        resource: fortimanagers
+        action: create
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        data: '{{ fortiztp_metadata | default(omit) }}'
+      register: fortiztp_created
+
+    - name: Show the created FortiManager
+      ansible.builtin.debug:
+        var: fortiztp_created.result
+
+    - name: Delete a FortiManager by OID
+      netauto.fortiztp.settings:
+        resource: fortimanagers
+        action: delete
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        oid: '{{ fortiztp_oid | default(omit) }}'
+      register: fortiztp_deleted
+
+    - name: Show the deletion result
+      ansible.builtin.debug:
+        var: fortiztp_deleted.result
