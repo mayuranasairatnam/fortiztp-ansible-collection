@@ -1,0 +1,91 @@
+---
+- name: Unprovision FortiZTP devices
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # Replace the API user ID and use a Vault-encrypted password.
+    forticloud_username: REPLACE_WITH_API_USER_ID
+    forticloud_password: REPLACE_WITH_API_PASSWORD
+    # Organization IAM users must set the target account ID.
+    # fortiztp_account_id: 12345
+    # Supply one or more serial numbers with the same device type.
+    fortiztp_device_serials:
+      - REPLACE_WITH_DEVICE_SERIAL
+    fortiztp_device_type: FortiGate
+    # Poll each device up to 12 times, with five seconds between attempts.
+    fortiztp_poll_retries: 12
+    fortiztp_poll_delay: 5
+  module_defaults:
+    group/netauto.fortiztp.fortiztp:
+      forticloud_username: '{{ forticloud_username }}'
+      forticloud_password: '{{ forticloud_password }}'
+  tasks:
+    - name: Validate device serial numbers
+      ansible.builtin.assert:
+        that:
+          - fortiztp_device_serials | length > 0
+          - fortiztp_device_serials | select('equalto', '') | list | length == 0
+          - >-
+            fortiztp_device_serials | select('match', '^REPLACE_WITH_')
+            | list | length == 0
+        fail_msg: Set one or more device serial numbers.
+
+    - name: Read current device state
+      netauto.fortiztp.devices:
+        action: get
+        serial_number: '{{ item }}'
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+      loop: "{{ fortiztp_device_serials }}"
+      register: fortiztp_before
+
+    - name: Show current device state
+      ansible.builtin.debug:
+        var: fortiztp_before.results
+
+    - name: Build unprovisioning batch
+      ansible.builtin.set_fact:
+        fortiztp_device_batch: >-
+          {{ fortiztp_device_batch | default([]) + [{
+            'deviceSN': item,
+            'deviceType': fortiztp_device_type,
+            'provisionStatus': 'unprovisioned'
+          }] }}
+      loop: '{{ fortiztp_device_serials }}'
+
+    - name: Submit device unprovisioning
+      netauto.fortiztp.devices:
+        action: update_batch
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        devices: '{{ fortiztp_device_batch }}'
+      register: fortiztp_write
+
+    - name: Wait for the requested device state
+      netauto.fortiztp.devices:
+        action: get
+        serial_number: '{{ item }}'
+        account_id: '{{ fortiztp_account_id | default(omit) }}'
+        filters:
+          useCache: 'false'
+      loop: '{{ fortiztp_device_serials }}'
+      register: fortiztp_after
+      until: >-
+          (fortiztp_after.result | default({}, true)).provisionStatus
+          | default('') == 'unprovisioned'
+      retries: '{{ fortiztp_poll_retries }}'
+      delay: '{{ fortiztp_poll_delay }}'
+      when: not ansible_check_mode
+
+    - name: Show device status reported by FortiZTP
+      ansible.builtin.debug:
+        msg:
+          serial_number: '{{ item.result.deviceSN | default(item.item) }}'
+          provision_status: '{{ item.result.provisionStatus | default(none) }}'
+          message: '{{ item.result.message | default(none, true) }}'
+          substatus: '{{ item.result.provsionSubStatus | default(none, true) }}'
+          fortimanager_oid: '{{ item.result.fortiManagerOid | default(none) }}'
+          target: '{{ item.result.provisionTarget | default(none) }}'
+      loop: '{{ fortiztp_after.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      when: not ansible_check_mode
